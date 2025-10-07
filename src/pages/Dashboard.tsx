@@ -1,264 +1,323 @@
-import { useLanguage } from '@/contexts/LanguageContext';
-import { useFestival } from '@/contexts/FestivalContext';
-import { useEffect, useState } from 'react';
-import { Navigation } from '@/components/Navigation';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { useNavigate } from 'react-router-dom';
-import { BarChart3, Receipt, Users, ArrowLeft, Image } from 'lucide-react';
-import { useQuery } from '@tanstack/react-query';
-import { getTotalByFestival } from '@/lib/database';
-import { getTotalExpensesByFestival } from '@/lib/expenses';
-import { getImages } from '@/lib/images';
-import { YearBadge } from '@/components/YearBadge';
-import { PageHeader } from '@/components/PageHeader';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import { useAuth } from '@/contexts/AuthContext';
-import { ChandasPreview } from '@/components/ChandasPreview';
-import { ExpensesPreview } from '@/components/ExpensesPreview';
-import { ImagesPreview } from '@/components/ImagesPreview';
-import { BackButton } from '@/components/BackButton';
+import { useEffect, useState } from "react";
+import { supabase } from "@/integrations/supabase/client";
+import KPICard from "@/components/KPICard";
+import DashboardCharts from "@/components/DashboardCharts";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { cn } from "@/lib/utils";
 
-export default function Dashboard() {
-  const {
-    t,
-    language,
-    setLanguage
-  } = useLanguage();
-  const {
-    selectedFestival
-  } = useFestival();
-  const navigate = useNavigate();
-  const {
-    isAuthenticated
-  } = useAuth();
+interface DashboardStats {
+  totalIncome: number;
+  totalExpenses: number;
+  profit: number;
+  vegSales: number;
+  nonVegSales: number;
+  totalDishes: number;
+  totalWorkersPayment: number;
+}
 
-  // Redirect to festival selection if no festival selected
+const Dashboard = () => {
+  const [stats, setStats] = useState<DashboardStats>({
+    totalIncome: 0,
+    totalExpenses: 0,
+    profit: 0,
+    vegSales: 0,
+    nonVegSales: 0,
+    totalDishes: 0,
+    totalWorkersPayment: 0
+  });
+  const [recentTransactions, setRecentTransactions] = useState<any[]>([]);
+  const [vegNonVegChartData, setVegNonVegChartData] = useState<any[]>([]);
+  const [monthlyChartData, setMonthlyChartData] = useState<any[]>([]);
+  const [dailyChartData, setDailyChartData] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+
   useEffect(() => {
-    if (!selectedFestival) {
-      navigate('/');
-    }
-  }, [selectedFestival, navigate]);
-  const [isPrevDialogOpen, setIsPrevDialogOpen] = useState(false as boolean);
-  const [prevInput, setPrevInput] = useState('' as string);
-  const [editingCardType, setEditingCardType] = useState<'chandas' | 'expenses' | 'images' | null>(null);
-
-  // Previous amounts per festival and card type
-  const [previousAmounts, setPreviousAmounts] = useState<Record<string, Record<string, number>>>({});
-
-  // Load previous amounts from localStorage
-  useEffect(() => {
-    try {
-      const stored = localStorage.getItem('previous_amounts');
-      if (stored) {
-        setPreviousAmounts(JSON.parse(stored));
-      }
-    } catch {}
+    fetchDashboardData();
   }, []);
 
-  // Get previous amount for specific festival and card type
-  const getPreviousAmount = (cardType: 'chandas' | 'expenses' | 'images') => {
-    if (!selectedFestival) return 0;
-    const festivalKey = `${selectedFestival.name}-${selectedFestival.year}`;
-    return previousAmounts[festivalKey]?.[cardType] || 0;
-  };
-
-  // Save previous amount for specific festival and card type
-  const savePreviousAmount = (cardType: 'chandas' | 'expenses' | 'images', value: number) => {
-    if (!selectedFestival) return;
-
-    const festivalKey = `${selectedFestival.name}-${selectedFestival.year}`;
-    const updatedAmounts = {
-      ...previousAmounts,
-      [festivalKey]: {
-        ...previousAmounts[festivalKey],
-        [cardType]: value
-      }
-    };
-
-    setPreviousAmounts(updatedAmounts);
+  const fetchDashboardData = async () => {
     try {
-      localStorage.setItem('previous_amounts', JSON.stringify(updatedAmounts));
-    } catch {}
+      // Fetch all transactions with dish details
+      const { data: transactions } = await supabase
+        .from('transactions')
+        .select(`
+          *,
+          dishes(name, type)
+        `);
+
+      if (!transactions) return;
+
+      // Calculate income and expenses
+      const income = transactions.filter(t => t.type === 'income').reduce((sum, t) => sum + Number(t.amount), 0);
+      const expenses = transactions.filter(t => t.type === 'expense').reduce((sum, t) => sum + Number(t.amount), 0);
+
+      // Calculate veg vs non-veg sales revenue
+      let vegRevenue = 0;
+      let nonVegRevenue = 0;
+      transactions.forEach(t => {
+        if (t.type === 'income' && t.dishes) {
+          if (t.dishes.type === 'veg') {
+            vegRevenue += Number(t.amount);
+          } else if (t.dishes.type === 'non_veg') {
+            nonVegRevenue += Number(t.amount);
+          }
+        }
+      });
+
+      // Calculate monthly data
+      const monthlyMap = new Map();
+      // Build daily map for current month
+      const now = new Date();
+      const currentYear = now.getFullYear();
+      const currentMonth = now.getMonth();
+      const daysInMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+      const dailyMap: Record<string, { day: string; income: number; expense: number; workers: number }> = {};
+      let lastDayWithData = 0;
+      for (let d = 1; d <= daysInMonth; d++) {
+        const key = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        dailyMap[key] = { day: String(d), income: 0, expense: 0, workers: 0 };
+      }
+      transactions.forEach(t => {
+        const date = new Date(t.transaction_date);
+        const monthKey = date.toLocaleDateString('en-US', { month: 'short' });
+        
+        if (!monthlyMap.has(monthKey)) {
+          monthlyMap.set(monthKey, { month: monthKey, income: 0, expense: 0 });
+        }
+        
+        const monthData = monthlyMap.get(monthKey);
+        if (t.type === 'income') {
+          monthData.income += Number(t.amount);
+        } else {
+          monthData.expense += Number(t.amount);
+        }
+
+        // if in current month, add to daily
+        if (date.getFullYear() === currentYear && date.getMonth() === currentMonth) {
+          const dayKey = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+          if (!dailyMap[dayKey]) {
+            dailyMap[dayKey] = { day: String(date.getDate()), income: 0, expense: 0, workers: 0 };
+          }
+          if (t.type === 'income') {
+            dailyMap[dayKey].income += Number(t.amount);
+          } else {
+            dailyMap[dayKey].expense += Number(t.amount);
+          }
+          if (date.getDate() > lastDayWithData) lastDayWithData = date.getDate();
+        }
+      });
+
+      // Fetch dish data and workers data
+      const [dishesRes, workersRes] = await Promise.all([
+        supabase.from('dishes').select('type'),
+        supabase.from('workers').select('payment, created_at')
+      ]);
+
+      const dishes = dishesRes.data || [];
+      const vegCount = dishes.filter(d => d.type === 'veg').length || 0;
+      const nonVegCount = dishes.filter(d => d.type === 'non_veg').length || 0;
+      const workers = workersRes.data || [];
+      const totalWorkersPayment = workers.reduce((sum, w: any) => sum + Number(w.payment || 0), 0);
+      // add workers to daily map for current month
+      workers.forEach((w: any) => {
+        const d = new Date(w.created_at);
+        if (d.getFullYear() === currentYear && d.getMonth() === currentMonth) {
+          const dayKey = `${currentYear}-${String(currentMonth + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+          if (!dailyMap[dayKey]) {
+            dailyMap[dayKey] = { day: String(d.getDate()), income: 0, expense: 0, workers: 0 };
+          }
+          dailyMap[dayKey].workers += Number(w.payment || 0);
+          if (d.getDate() > lastDayWithData) lastDayWithData = d.getDate();
+        }
+      });
+
+      // Get recent transactions
+      const recentTx = transactions
+        .sort((a, b) => new Date(b.transaction_date).getTime() - new Date(a.transaction_date).getTime())
+        .slice(0, 5);
+
+      setStats({
+        totalIncome: income,
+        totalExpenses: expenses + totalWorkersPayment,
+        profit: income - (expenses + totalWorkersPayment),
+        vegSales: vegCount,
+        nonVegSales: nonVegCount,
+        totalDishes: dishes.length || 0,
+        totalWorkersPayment
+      });
+
+      setVegNonVegChartData([
+        { name: "Veg Items", value: vegRevenue, color: "hsl(var(--veg))" },
+        { name: "Non-Veg Items", value: nonVegRevenue, color: "hsl(var(--non-veg))" }
+      ]);
+
+      setMonthlyChartData(Array.from(monthlyMap.values()));
+      const dailyValues = Object.values(dailyMap)
+        .sort((a, b) => Number(a.day) - Number(b.day))
+        .filter(entry => (lastDayWithData > 0 ? Number(entry.day) <= lastDayWithData : true));
+      setDailyChartData(dailyValues);
+      setRecentTransactions(recentTx);
+    } catch (error) {
+      console.error('Error fetching dashboard data:', error);
+    } finally {
+      setLoading(false);
+    }
   };
 
-  // Calculate balance using per-card previous amounts
-  const chandasPrev = getPreviousAmount('chandas');
-  const expensesPrev = getPreviousAmount('expenses');
-  const imagesPrev = getPreviousAmount('images');
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <div className="text-center">
+          <div className="text-4xl mb-4">🍽️</div>
+          <p className="text-muted-foreground">Loading your restaurant dashboard...</p>
+        </div>
+      </div>
+    );
+  }
 
-  const {
-    data: totalDonations = 0
-  } = useQuery({
-    queryKey: ['total-donations-festival', selectedFestival?.name, selectedFestival?.year],
-    queryFn: () => selectedFestival ? getTotalByFestival(selectedFestival.name, selectedFestival.year, 'chanda') : 0,
-    enabled: !!selectedFestival
-  });
-  const {
-    data: totalExpenses = 0
-  } = useQuery({
-    queryKey: ['total-expenses-festival', selectedFestival?.name, selectedFestival?.year],
-    queryFn: () => selectedFestival ? getTotalExpensesByFestival(selectedFestival.name, selectedFestival.year) : 0,
-    enabled: !!selectedFestival
-  });
-  const {
-    data: totalImages = 0
-  } = useQuery({
-    queryKey: ['total-images', selectedFestival?.name, selectedFestival?.year],
-    queryFn: async () => {
-      if (!selectedFestival) return 0;
-      const images = await getImages(selectedFestival.name, selectedFestival.year);
-      return images.length;
-    },
-    enabled: !!selectedFestival
-  });
-  const dashboardCards = [{
-    title: t('చందాలు', 'Chandas'),
-    description: t('చందా నిర్వహణ (స్పాన్సర్‌షిప్ వేరు)', 'Manage Chanda (sponsorships separate)'),
-    icon: BarChart3,
-    path: '/chandas',
-    value: `₹${totalDonations.toLocaleString()}`,
-    color: 'text-blue-600'
-  }, {
-    title: t('ఖర్చులు', 'Expenses'),
-    description: t('ఖర్చుల రికార్డ్ మరియు ట్రాకింగ్', 'Track and record expenses'),
-    icon: Receipt,
-    path: '/expenses',
-    value: `₹${totalExpenses.toLocaleString()}`,
-    color: 'text-red-600'
-  }, {
-    title: t('చిత్రాలు', 'Images'),
-    description: t('ఫోటోలు మరియు చిత్రాలను అప్‌లోడ్ చేయండి', 'Upload and manage photos'),
-    icon: Image,
-    path: '/images',
-    value: `${totalImages} ${t('చిత్రాలు', 'images')}`,
-    color: 'text-green-600'
-  }];
-  return <div className="min-h-screen bg-background">
-      <div className="container mx-auto px-4 py-6 pb-20 md:pb-6">
-        {/* Header */}
-        <PageHeader
-          pageName="Dashboard"
-          pageNameTelugu="డాష్‌బోర్డ్"
-        >
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => navigate('/')}
-              className="flex items-center gap-2 hover:bg-accent"
-              
-            >
-              <ArrowLeft className="h-4 w-4" />
-              {t('వెనుక', 'Back')}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setLanguage(language === 'telugu' ? 'english' : 'telugu')}
-              className="px-3"
-            >
-              {language === 'telugu' ? 'EN' : 'తె'}
-            </Button>
-          </div>
-        </PageHeader>
+  return (
+    <div className="space-y-6 md:space-y-8">
+      {/* Header */}
+      <div className="text-center mb-6 md:mb-10">
+        <div className="inline-block mb-4">
+          <div className="text-6xl md:text-7xl mb-2 animate-bounce">🍴</div>
+        </div>
+        <h1 className="text-4xl md:text-5xl font-bold text-foreground mb-3 bg-gradient-primary bg-clip-text text-transparent">
+          Welcome to Dish Dash!
+        </h1>
+        <p className="text-base md:text-lg text-muted-foreground font-medium">
+          Your modern restaurant management dashboard
+        </p>
+      </div>
 
-        {/* Quick Stats */}
-        <Card className="mb-6">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Users className="h-5 w-5" />
-              {t('సంక్షిప్త గణాంకాలు', 'Quick Status')}
-            </CardTitle>
-          </CardHeader>
-          <CardContent className="pt-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
-              <div className="text-center">
-                <p className="text-2xl sm:text-3xl font-bold text-blue-600 leading-tight">
-                  ₹{totalDonations.toLocaleString()}
-                </p>
-                <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-                  {t('మొత్తం చందాలు (చందా మాత్రమే)', 'Total Chandas')}
-                </p>
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
+        <KPICard
+          title="Total Income"
+          value={`₹${stats.totalIncome.toLocaleString()}`}
+          icon="💰"
+          gradient="bg-gradient-veg"
+        />
+        <KPICard
+          title="Total Expenses"
+          value={`₹${stats.totalExpenses.toLocaleString()}`}
+          icon="💸"
+          gradient="bg-gradient-non-veg"
+        />
+        <KPICard
+          title="Profit"
+          value={`₹${stats.profit.toLocaleString()}`}
+          icon="📈"
+          gradient={stats.profit >= 0 ? "bg-gradient-veg" : "bg-gradient-non-veg"}
+        />
+        <KPICard
+          title="Total Dishes"
+          value={stats.totalDishes}
+          icon="🍽️"
+          gradient="bg-gradient-primary"
+        />
+        <KPICard
+          title="Workers Payment"
+          value={`₹${stats.totalWorkersPayment.toLocaleString()}`}
+          icon="🧾"
+          gradient="bg-gradient-non-veg"
+          className="xl:col-span-1"
+        />
+      </div>
+
+      {/* Veg vs Non-Veg Stats */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:gap-6">
+        <Card className="hover-lift border-0">
+          <CardContent className="p-6 md:p-8">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-2">Veg Dishes</p>
+                <p className="text-4xl md:text-5xl font-bold text-veg">{stats.vegSales}</p>
               </div>
-              <div className="text-center">
-                <p className="text-2xl sm:text-3xl font-bold text-red-600 leading-tight">
-                  ₹{totalExpenses.toLocaleString()}
-                </p>
-                <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-                  {t('మొత్తం ఖర్చులు', 'Total Expenses')}
-                </p>
-              </div>
-              <div className="text-center">
-                <div className="flex flex-col sm:flex-row items-center justify-center gap-2">
-                  <p className="text-2xl sm:text-3xl font-bold text-foreground leading-tight">
-                    ₹{chandasPrev.toLocaleString()}
-                  </p>
-                  {isAuthenticated && <Button variant="outline" size="sm" className="w-full sm:w-auto" onClick={() => {
-                  setPrevInput(String(chandasPrev || 0));
-                  setEditingCardType('chandas');
-                  setIsPrevDialogOpen(true);
-                }}>
-                      {t('సవరించు', 'Edit')}
-                    </Button>}
-                </div>
-                <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-                  {t('మునుపటి చందాలు', 'Previous Chandas')}
-                </p>
-              </div>
-              <div className="text-center sm:col-span-2 md:col-span-1">
-                <p className="text-2xl sm:text-3xl font-bold text-green-600 leading-tight">
-                  ₹{(totalDonations + chandasPrev - totalExpenses - expensesPrev).toLocaleString()}
-                </p>
-                <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-                  {t('మిగిలిన మొత్తం', 'Balance')}
-                </p>
+              <div className="bg-gradient-veg w-16 h-16 md:w-20 md:h-20 rounded-2xl flex items-center justify-center text-3xl md:text-4xl shadow-veg">
+                🌿
               </div>
             </div>
           </CardContent>
         </Card>
-
-        {/* Previous Amount Dialog */}
-        <Dialog open={isPrevDialogOpen} onOpenChange={setIsPrevDialogOpen}>
-          <DialogContent>
-            <DialogHeader>
-              <DialogTitle>
-                {editingCardType === 'chandas' && t('మునుపటి చందాల మొత్తాన్ని సవరించు', 'Edit Previous Chandas Amount')}
-                {editingCardType === 'expenses' && t('మునుపటి ఖర్చుల మొత్తాన్ని సవరించు', 'Edit Previous Expenses Amount')}
-                {editingCardType === 'images' && t('మునుపటి చిత్రాల మొత్తాన్ని సవరించు', 'Edit Previous Images Amount')}
-              </DialogTitle>
-            </DialogHeader>
-            <div className="space-y-3">
-              <Input type="number" value={prevInput} onChange={e => setPrevInput(e.target.value)} placeholder={t('మొత్తం', 'Amount')} />
-              <div className="flex gap-2 justify-end">
-                <Button variant="outline" onClick={() => setIsPrevDialogOpen(false)}>
-                  {t('రద్దు', 'Cancel')}
-                </Button>
-                <Button onClick={() => {
-                const val = Number(prevInput);
-                if (!Number.isFinite(val)) return;
-                savePreviousAmount(editingCardType!, val);
-                setIsPrevDialogOpen(false);
-              }}>
-                  {t('సేవ్', 'Save')}
-                </Button>
+        
+        <Card className="hover-lift border-0">
+          <CardContent className="p-6 md:p-8">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-sm font-semibold text-muted-foreground uppercase tracking-wide mb-2">Non-Veg Dishes</p>
+                <p className="text-4xl md:text-5xl font-bold text-non-veg">{stats.nonVegSales}</p>
+              </div>
+              <div className="bg-gradient-non-veg w-16 h-16 md:w-20 md:h-20 rounded-2xl flex items-center justify-center text-3xl md:text-4xl shadow-non-veg">
+                🍗
               </div>
             </div>
-          </DialogContent>
-        </Dialog>
-
-        {/* Edit allowed only when logged in; no auth dialog shown */}
-
-        {/* Module Previews */}
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-6 mb-8">
-          <ChandasPreview />
-          <ExpensesPreview />
-          <ImagesPreview />
-        </div>
-
-        {/* Navigation */}
-        <Navigation />
+          </CardContent>
+        </Card>
       </div>
-    </div>;
-}
+
+      {/* Charts */}
+      <DashboardCharts vegNonVegData={vegNonVegChartData} monthlyData={monthlyChartData} dailyData={dailyChartData} />
+
+      {/* Recent Transactions */}
+      <Card className="hover-lift border-0">
+        <CardHeader className="pb-4">
+          <CardTitle className="flex items-center gap-3 text-xl md:text-2xl font-bold">
+            <span className="text-2xl">⏰</span>
+            Recent Transactions
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="space-y-3 md:space-y-4">
+            {recentTransactions.map((transaction) => (
+              <div key={transaction.id} className="flex items-center justify-between p-4 md:p-5 bg-accent rounded-2xl hover-lift">
+                <div className="flex items-center gap-3 md:gap-4 min-w-0 flex-1">
+                  <div className={cn(
+                    "w-10 h-10 md:w-12 md:h-12 rounded-xl flex items-center justify-center flex-shrink-0 shadow-md",
+                    transaction.type === 'income' ? 'bg-gradient-veg' : 'bg-gradient-non-veg'
+                  )}>
+                    <span className="text-lg md:text-xl">{transaction.type === 'income' ? '💰' : '💸'}</span>
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold text-sm md:text-base truncate">{transaction.description}</p>
+                    {transaction.dishes && (
+                      <div className="flex items-center gap-2 mt-1.5 flex-wrap">
+                        <Badge 
+                          variant={transaction.dishes.type === 'veg' ? 'secondary' : 'destructive'} 
+                          className="text-xs font-semibold"
+                        >
+                          {transaction.dishes.type === 'veg' ? '🌿 Veg' : '🍗 Non-Veg'}
+                        </Badge>
+                        <span className="text-xs md:text-sm text-muted-foreground font-medium truncate">{transaction.dishes.name}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="text-right flex-shrink-0 ml-3">
+                  <p className={cn(
+                    "font-bold text-base md:text-lg",
+                    transaction.type === 'income' ? 'text-income' : 'text-expense'
+                  )}>
+                    {transaction.type === 'income' ? '+' : '-'}₹{Number(transaction.amount).toLocaleString()}
+                  </p>
+                  <p className="text-xs text-muted-foreground font-medium">
+                    {new Date(transaction.transaction_date).toLocaleDateString()}
+                  </p>
+                </div>
+              </div>
+            ))}
+            {recentTransactions.length === 0 && (
+              <div className="text-center py-12 text-muted-foreground">
+                <div className="text-6xl mb-4">🍽️</div>
+                <p className="text-lg font-medium">No transactions yet. Start adding your first sale!</p>
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  );
+};
+
+export default Dashboard;
